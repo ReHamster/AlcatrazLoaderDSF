@@ -90,6 +90,35 @@ public:
 	// others aren't yet needed...
 };
 
+namespace Quazal {
+	struct URLProbe
+	{
+		char _unknown[0x90];
+		int m_tiPingTime;			// -1 until the station answers
+		char _unknown2[0xC];
+		bool m_bRequestRemoteProbe;	// ask the server to make the station probe us too
+		char _unknown3[3];
+		uint m_uiNbSentProbes;
+	};
+	static_assert(offsetof(URLProbe, m_tiPingTime) == 0x90, "URLProbe layout");
+	static_assert(offsetof(URLProbe, m_bRequestRemoteProbe) == 0xA0, "URLProbe layout");
+	static_assert(offsetof(URLProbe, m_uiNbSentProbes) == 0xA4, "URLProbe layout");
+
+	struct URLProbeList
+	{
+		void* _unknown;
+		CRITICAL_SECTION* m_csList;
+		// others aren't yet needed...
+	};
+
+	struct NATTraversalEngine
+	{
+		char _unknown[0x10];
+		URLProbeList m_lstURLProbe;
+		// others aren't yet needed...
+	};
+}
+
 // fuz::fixed_list<StatisticByPlayer, 47>
 struct StatisticByPlayerList
 {
@@ -105,6 +134,7 @@ namespace AlcatrazUplayR2
 {
 	static constexpr uintptr_t kOnlineConfigServiceHostPRODAddress = 0x016DD358;
 	static constexpr uintptr_t kHermesLogCallbackAddr = 0x016DB558;
+	static constexpr uintptr_t kMutexNoOpAddr = 0x016DB582;
 
 	static Hermes::LogCallback& hermesLogCallbackVar = *reinterpret_cast<Hermes::LogCallback*>(kHermesLogCallbackAddr);
 	static Hermes::LogCallback origOrDNGHookLogCallback = nullptr;
@@ -115,11 +145,15 @@ namespace AlcatrazUplayR2
 	using WndProc_t = LRESULT(__stdcall*)(HWND, UINT, WPARAM, LPARAM);
 	using IRendererLoadGraphicsIni_t = bool(__fastcall*)(IRenderer*);
 	using SandboxSelectorConstructor_t = SandboxSelector*(__fastcall*)(SandboxSelector*);
+	using FindProbe_t = Quazal::URLProbe*(__fastcall*)(Quazal::URLProbeList*, void*, const void*);
+	using AddURLToProbe_t = bool(__fastcall*)(Quazal::NATTraversalEngine*, void*, const void*, bool);
 	using AllocStatNode_t = void*(__fastcall*)(StatisticByPlayerList*, void*, const void*);
 
 	static WndProc_t origWndProc = (WndProc_t)0x008641C0;
 	static IRendererLoadGraphicsIni_t origLoadGraphicsIni = (IRendererLoadGraphicsIni_t)0x00BAA8F0;
 	static SandboxSelectorConstructor_t origSandboxSelectorConstructor = (SandboxSelectorConstructor_t)0x004CF530;
+	static const FindProbe_t findProbe = (FindProbe_t)0x00985BA0;
+	static AddURLToProbe_t origAddURLToProbe = (AddURLToProbe_t)0x0098FA40;
 	static AllocStatNode_t origAllocStatNode = (AllocStatNode_t)0x004C8D20;
 
 	void OnlineLogCallback(Hermes::LogChannel channel, const char* msg)
@@ -287,6 +321,30 @@ namespace AlcatrazUplayR2
 		return result;
 	}
 
+	// The game caches a NAT probe for 60 seconds and only extends its lifetime when the same player is
+	// probed again. A probe that got no answer soon runs out of packets and never asks the server again, so
+	// further attempts to connect fail at once. Start such a probe over.
+	inline bool __fastcall AddURLToProbe_Hooked(Quazal::NATTraversalEngine* engine, void*, const void* url, bool requestRemoteProbe)
+	{
+		auto& probes = engine->m_lstURLProbe;
+		const bool needsLock = !*(const bool*)kMutexNoOpAddr;
+
+		if (needsLock)
+			EnterCriticalSection(probes.m_csList);
+
+		Quazal::URLProbe* probe = findProbe(&probes, nullptr, url);
+		if (probe && probe->m_tiPingTime == -1)
+		{
+			probe->m_uiNbSentProbes = 0;
+			probe->m_bRequestRemoteProbe |= requestRemoteProbe;
+		}
+
+		if (needsLock)
+			LeaveCriticalSection(probes.m_csList);
+
+		return origAddURLToProbe(engine, nullptr, url, requestRemoteProbe);
+	}
+
 	// Received player stats go to a list which has room for 47 values and is not checked for overflow.
 	// The friends list reads 3 values per friend, so it breaks at 16 friends. Continue in a bigger storage.
 	inline void* __fastcall AllocStatNode_Hooked(StatisticByPlayerList* list, void*, const void* stat)
@@ -325,6 +383,7 @@ namespace AlcatrazUplayR2
 			DetourAttach((void**)&origLoadGraphicsIni, IRendererLoadGraphicsIni_Hooked);
 
 		DetourAttach((void**)&origSandboxSelectorConstructor, SandboxSelectorConstructor_Hooked);
+		DetourAttach((void**)&origAddURLToProbe, AddURLToProbe_Hooked);
 		DetourAttach((void**)&origAllocStatNode, AllocStatNode_Hooked);
 
 		// also reports a failure of any DetourAttach above
