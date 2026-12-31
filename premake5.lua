@@ -37,7 +37,15 @@ workspace "AlcatrazUPlay"
 
 group "Dependencies"
 
-include "dependencies/HF/premake5.lua"
+-- Detours v4.0.1
+usage "detours"
+	includedirs {
+		"dependencies/detours"
+	}
+	files {
+		"dependencies/detours/**.cpp",
+		"dependencies/detours/**.h",
+	}
 
 -- NoSTD
 project "libnstd"
@@ -79,7 +87,7 @@ project "ubiorbitapi_r2_loader"
 
 	uses { 
 		"libnstd", 
-		"HackingFramework",
+		"detours",
 		"discord"
 	}
 

@@ -1,8 +1,5 @@
 #pragma once
 
-#include "HF/HackingFrameworkFWD.h"
-#include "HF/HackingFramework.hpp"
-
 #include <DbgHelp.h>
 
 // Taken from: http://msdn.microsoft.com/en-us/library/s975zw7k(VS.71).aspx

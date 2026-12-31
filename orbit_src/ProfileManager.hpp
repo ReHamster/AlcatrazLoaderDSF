@@ -6,10 +6,6 @@
 #include "Helpers/Failure.hpp"
 #include "Utils/Singleton.hpp"
 
-#include "HF/HackingFrameworkFWD.h"
-
-#include "HF/HackingFramework.hpp"
-
 
 namespace AlcatrazUplayR2
 {

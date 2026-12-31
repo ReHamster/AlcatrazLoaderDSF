@@ -7,8 +7,7 @@
 #include "ProfileManager.hpp"
 #include "ExceptionHandler.hpp"
 
-#include "HF/HackingFrameworkFWD.h"
-#include "HF/HackingFramework.hpp"
+#include <detours.h>
 
 
 namespace Hermes {
@@ -93,39 +92,22 @@ public:
 
 namespace AlcatrazUplayR2
 {
-	// QoL patches
-	static constexpr uintptr_t kOriginalWndProcAddr = 0x008641C0;
-	static constexpr uintptr_t kRegisterClassAAddr = 0x00864FBE;
-	static constexpr uintptr_t kIRendererLoadGraphicsIniCallAddr = 0x00BAB4BE;
-	static constexpr uintptr_t kIRendererLoadGraphicsIniAddr = 0x00BAA8F0;
-	static constexpr size_t kRegisterClassAPatchSize = 6;
-	static constexpr size_t kIRendererLoadGraphicsIniPatchSize = 5;
-
-	// Online patches
-	static constexpr uintptr_t kFriendsListPageLimitAddress = 0x009E24DE;
 	static constexpr uintptr_t kOnlineConfigServiceHostPRODAddress = 0x016DD358;
-	static constexpr uintptr_t kSandboxSelectorConstructorAddr = 0x004CF530;
 	static constexpr uintptr_t kHermesLogCallbackAddr = 0x016DB558;
-	static constexpr size_t kSandboxSelectorConstructorPatchSize = 10;
 
 	static Hermes::LogCallback& hermesLogCallbackVar = *reinterpret_cast<Hermes::LogCallback*>(kHermesLogCallbackAddr);
 	static Hermes::LogCallback origOrDNGHookLogCallback = nullptr;
 	static char** s_OnlineConfigServiceHostPROD = reinterpret_cast<char**>(kOnlineConfigServiceHostPRODAddress);
 
-	using WndProc_t = LRESULT(__stdcall* )(HWND, UINT, WPARAM, LPARAM);
-	using RegisterClassA_t = ATOM(__stdcall*)(WNDCLASSA*);
-	using SandboxSelectorConstructor_t = void(__stdcall*)(SandboxSelector*);
+	// Game functions. The second argument of __fastcall is a dummy (EDX) to match __thiscall.
+	// Once hooked, the pointer leads to the original code.
+	using WndProc_t = LRESULT(__stdcall*)(HWND, UINT, WPARAM, LPARAM);
 	using IRendererLoadGraphicsIni_t = bool(__fastcall*)(IRenderer*);
+	using SandboxSelectorConstructor_t = SandboxSelector*(__fastcall*)(SandboxSelector*);
 
-	struct HookProcess
-	{
-		HF::Win32::ProcessPtr MainProcess;
-		HF::Win32::ModulePtr MainModule;
-
-		HF::Hook::TrampolinePtr<kRegisterClassAPatchSize> RegisterClassAHook;
-		HF::Hook::TrampolinePtr<kSandboxSelectorConstructorPatchSize> SandboxSelectorConstructorHook;
-		HF::Hook::TrampolinePtr<kIRendererLoadGraphicsIniPatchSize> IRendererLoadGraphicsIniHook;
-	};
+	static WndProc_t origWndProc = (WndProc_t)0x008641C0;
+	static IRendererLoadGraphicsIni_t origLoadGraphicsIni = (IRendererLoadGraphicsIni_t)0x00BAA8F0;
+	static SandboxSelectorConstructor_t origSandboxSelectorConstructor = (SandboxSelectorConstructor_t)0x004CF530;
 
 	void OnlineLogCallback(Hermes::LogChannel channel, const char* msg)
 	{
@@ -176,8 +158,10 @@ namespace AlcatrazUplayR2
 		}
 	}
 
-	inline void __stdcall OnSandboxSelectorConstructor(SandboxSelector* self)
+	inline SandboxSelector* __fastcall SandboxSelectorConstructor_Hooked(SandboxSelector* self)
 	{
+		origSandboxSelectorConstructor(self);
+
 		auto& profile = Singleton<ProfileData>::Instance().Get();
 
 		if (profile.ServiceUrl.length() > 0)
@@ -188,16 +172,14 @@ namespace AlcatrazUplayR2
 
 			// not that necessary but we can play with that one too
 			// (maybe we have another Alcatraz server but on different port)
-			// 
-			// Please note patch below before constructor override.
 			strcpy_s(self->m_cOnlineConfigKey, 64, profile.ConfigKey);
 			strcpy_s(self->m_cSandboxKey, 32, profile.SandboxAccessKey);
 			strcpy_s(self->m_cSandboxName, 32, "DriverMadness Sandbox A");
 		}
 
-		self->m_iSandboxTrackingID = 4;
-
 		InitDiscordRichPresence();
+
+		return self;
 	}
 
 	inline bool IsSupportedGameVersion()
@@ -276,23 +258,12 @@ namespace AlcatrazUplayR2
 			return DefWindowProc(hWnd, msg, wParam, lParam);
 		}
 
-		auto hamsterWndProc = (WndProc_t)kOriginalWndProcAddr;
-		return hamsterWndProc(hWnd, msg, wParam, lParam);
-	}
-
-	inline ATOM __stdcall RegisterClassA_Hooked(WNDCLASSA* wndClass)
-	{
-		// only replace if DriverNGHook was not installed
-		if(wndClass->lpfnWndProc == (WndProc_t)kOriginalWndProcAddr)
-			wndClass->lpfnWndProc = Hamster_WndProc;
-
-		return RegisterClassA(wndClass);
+		return origWndProc(hWnd, msg, wParam, lParam);
 	}
 
 	inline bool __fastcall IRendererLoadGraphicsIni_Hooked(IRenderer* _this)
 	{
-		auto origLoadGraphicsIniFunc = (IRendererLoadGraphicsIni_t)kIRendererLoadGraphicsIniAddr;
-		const bool result = origLoadGraphicsIniFunc(_this);
+		const bool result = origLoadGraphicsIni(_this);
 
 		int desktopResW, desktopResH;
 		GetDesktopRes(desktopResW, desktopResH);
@@ -306,23 +277,6 @@ namespace AlcatrazUplayR2
 	inline void InitHooks()
 	{
 		auto& config = Singleton<AlcatrazConfig>::Instance().Get();
-		auto& profile = Singleton<ProfileData>::Instance().Get();
-
-		HookProcess proc;
-		proc.MainProcess = std::make_shared<HF::Win32::Process>(GAME_PROCESS_NAME);
-
-		if (!proc.MainProcess->isValid())
-		{
-			Fail(String::fromPrintf("Failed to locate process '%s'!", GAME_PROCESS_NAME), false);
-			return;
-		}
-
-		proc.MainModule = proc.MainProcess->getSelfModule();
-		if (!proc.MainModule)
-		{
-			Fail(String::fromPrintf("Failed to locate module for process '%s'!", GAME_PROCESS_NAME), false);
-			return;
-		}
 
 		if (!IsSupportedGameVersion())
 		{
@@ -335,93 +289,27 @@ namespace AlcatrazUplayR2
 			InitExceptionHandler();
 		}
 
-		const bool isDriverNGHookConnected = GetModuleHandleA("DriverNGHook.asi") != NULL;
-		if (!isDriverNGHookConnected)
-		{
-			HF::Hook::FillMemoryByNOPs(proc.MainProcess, kRegisterClassAAddr, kRegisterClassAPatchSize);
-			proc.RegisterClassAHook = HF::Hook::HookFunction<RegisterClassA_t, kRegisterClassAPatchSize>(
-				proc.MainProcess,
-				kRegisterClassAAddr,
-				&RegisterClassA_Hooked,
-				{},
-				{});
+		DetourTransactionBegin();
+		DetourUpdateThread(GetCurrentThread());
 
-			if (!proc.RegisterClassAHook->setup())
-			{
-				Fail("Failed to setup patch to RegisterClassA!\n", false);
-				return;
-			}
-		}
+		// DriverNGHook has its own window procedure
+		if (GetModuleHandleA("DriverNGHook.asi") == NULL)
+			DetourAttach((void**)&origWndProc, Hamster_WndProc);
 
 		if (config.borderlessWindow)
+			DetourAttach((void**)&origLoadGraphicsIni, IRendererLoadGraphicsIni_Hooked);
+
+		DetourAttach((void**)&origSandboxSelectorConstructor, SandboxSelectorConstructor_Hooked);
+
+		// also reports a failure of any DetourAttach above
+		if (DetourTransactionCommit() != NO_ERROR)
 		{
-			HF::Hook::FillMemoryByNOPs(proc.MainProcess, kIRendererLoadGraphicsIniCallAddr, kIRendererLoadGraphicsIniPatchSize);
-			proc.IRendererLoadGraphicsIniHook = HF::Hook::HookFunction<IRendererLoadGraphicsIni_t, kIRendererLoadGraphicsIniPatchSize>(
-				proc.MainProcess,
-				kIRendererLoadGraphicsIniCallAddr,
-				&IRendererLoadGraphicsIni_Hooked,
-				{},
-				{});
-
-			if (!proc.IRendererLoadGraphicsIniHook->setup())
-			{
-				Fail("Failed to setup patch to IRenderer::LoadGraphicsIni!\n", false);
-				return;
-			}
+			Fail("Failed to setup game hooks!", false);
 		}
-
-		//
-		// hook to sandbox selector
-		// 
-		//-------------------------------------------
-		if (profile.ServiceUrl.length() > 0)
-		{
-			// disable strcpy calls
-			HF::Hook::FillMemoryByNOPs(proc.MainProcess, kSandboxSelectorConstructorAddr + 0xd, 5);
-			HF::Hook::FillMemoryByNOPs(proc.MainProcess, kSandboxSelectorConstructorAddr + 0x1f, 5);
-			HF::Hook::FillMemoryByNOPs(proc.MainProcess, kSandboxSelectorConstructorAddr + 0x31, 5);
-		}
-
-		proc.SandboxSelectorConstructorHook = HF::Hook::HookFunction<SandboxSelectorConstructor_t, kSandboxSelectorConstructorPatchSize>(
-			proc.MainProcess,
-			kSandboxSelectorConstructorAddr,
-			&OnSandboxSelectorConstructor,
-			{
-				HF::X86::PUSH_AD,
-				HF::X86::PUSH_FD,
-				HF::X86::PUSH_EAX
-			},
-			{
-				HF::X86::POP_FD,
-				HF::X86::POP_AD
-			});
-
-		if (!proc.SandboxSelectorConstructorHook->setup())
-		{
-			Fail("Failed to initialise hook for SandboxSelector constructor", true);
-			return;
-		}
-
-		// Patch friends list, limit to 16 for og server
-		// Alcatraz server itself will always send all friends
-		// 
-		// NOTE: Disabled since official server is gone.
-		// 
-		// const uchar maxFriendsList = 16;
-		// proc.MainProcess->writeMemory(kFriendsListPageLimitAddress, sizeof(uchar), &maxFriendsList);
-
-		Singleton<HookProcess>::Instance().Set(proc);
 	}
 
 	inline void DestroyHooks()
 	{
 		GetDiscordManager()->DestroyInstance();
-
-		auto& proc = Singleton<HookProcess>::Instance().Get();
-
-		// don't restore since MainProcess is already gone
-		//proc.SandboxSelectorConstructorHook = nullptr;
-		proc.MainModule = nullptr;
-		proc.MainProcess = nullptr;
 	}
 }
