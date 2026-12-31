@@ -41,6 +41,12 @@ namespace AlcatrazUplayR2
 
 	inline void InitConfig()
 	{
+		// Discord may start the game from another folder
+		wchar_t gamePath[MAX_PATH];
+		GetModuleFileNameW(nullptr, gamePath, MAX_PATH);
+		*wcsrchr(gamePath, L'\\') = 0;
+		SetCurrentDirectoryW(gamePath);
+
 		const auto currentPath = Directory::getCurrentDirectory();
 		const auto configPath = File::simplifyPath(currentPath + "/" + String::fromCString(CONFIG_NAME));
 

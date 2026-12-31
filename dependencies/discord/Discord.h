@@ -22,6 +22,8 @@ class CDiscord
 
 public:
 
+	typedef void (*JoinGameFunc)(const char* secret);
+
 	CDiscord();
 	virtual ~CDiscord();
 
@@ -38,14 +40,14 @@ public:
 
 private:
 
-	void InitDiscord();
+	void InitDiscord(JoinGameFunc joinGame);
 	void UpdatePresence();
 	void ClearPresence();
 
 public:
 
 	void			UpdateDiscordConnection();
-	void			SetUseDiscord(bool bFlag); // if true, then we will use discord and connect to discord
+	void			SetUseDiscord(bool bFlag, JoinGameFunc joinGame); // if true, then we will use discord and connect to discord
 	void			SetConnected(bool bFlag); //set connected to discord or not
 	void			SetStatus(DiscordRichPresence presence, std::string details, std::string state);
 

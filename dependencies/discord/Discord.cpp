@@ -58,7 +58,7 @@ void CDiscord::handleDiscordError(int errcode, const char* message)
 
 
 
-void CDiscord::InitDiscord()
+void CDiscord::InitDiscord(JoinGameFunc joinGame)
 {
 	DiscordEventHandlers handlers;
 	memset(&handlers, 0, sizeof(handlers));
@@ -66,7 +66,7 @@ void CDiscord::InitDiscord()
 	handlers.ready = CDiscord::handleDiscordReady;
 	handlers.disconnected = CDiscord::handleDiscordDisconnected;
 	handlers.errored = CDiscord::handleDiscordError;
-	handlers.joinGame = NULL;
+	handlers.joinGame = joinGame;
 	handlers.spectateGame = NULL;
 	handlers.joinRequest = NULL;
 	Discord_RunCallbacks();
@@ -113,13 +113,13 @@ void CDiscord::UpdateDiscordConnection()
 	Discord_RunCallbacks();
 }
 
-void CDiscord::SetUseDiscord(bool bFlag)
+void CDiscord::SetUseDiscord(bool bFlag, JoinGameFunc joinGame)
 {
 	m_bEnableDiscord = bFlag;
 
 	if (bFlag)
 	{
-		InitDiscord();
+		InitDiscord(joinGame);
 	}
 }
 
@@ -137,7 +137,11 @@ void CDiscord::SetStatus(DiscordRichPresence presence, std::string details = "",
 	presence.largeImageKey = "background";
 	presence.smallImageKey = "icon-512";
 	presence.largeImageText = "Driver San Francisco";
-	StartTime = time(NULL);
+	if (state != m_state)
+	{
+		m_state = state;
+		StartTime = time(NULL);
+	}
 	presence.instance = 1;
 	presence.startTimestamp = StartTime;
 	Discord_UpdatePresence(&presence);

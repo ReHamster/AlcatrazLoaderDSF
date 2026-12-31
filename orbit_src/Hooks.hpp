@@ -10,21 +10,6 @@
 #include <detours.h>
 
 
-namespace Hermes {
-	enum LogChannel {
-		LC_error = 0,
-		LC_warning = 1,
-		LC_info = 2,
-		LC_sample = 3,
-		LC_system_info = 4,
-		LC_result = 5,
-		LC_debug1 = 6,
-		LC_debug2 = 7,
-	};
-
-	typedef void(__cdecl* LogCallback)(Hermes::LogChannel, const char*);
-}
-
 class SandboxSelector {
 public:
 	// Default constructor in case if needed
@@ -130,14 +115,88 @@ struct StatisticByPlayerList
 };
 static_assert(offsetof(StatisticByPlayerList, m_End) == 0xA54, "StatisticByPlayerList layout");
 
+namespace Hermes {
+	struct PartyService
+	{
+		char _unknown[0x2A8];
+		uint m_idGathering;
+		bool m_isInParty;
+		char _unknown2[0xAF];
+		uint m_numMembers;
+	};
+	static_assert(offsetof(PartyService, m_numMembers) == 0x35C, "PartyService layout");
+
+	// comes when the player accepts an invitation to a party
+	struct OnlineEventGameInviteData
+	{
+		void* _vtable;
+		int _refCount;
+		int m_type;
+		int m_padIndex;
+		void* _unknown[3];
+		uint m_idGathering;		// this one is used by the game...
+		uint m_idGathering2;	// ...and this is a copy
+		uint m_idHost[2];
+		const char* m_text;
+	};
+	static_assert(offsetof(OnlineEventGameInviteData, m_idGathering) == 0x1C, "OnlineEventGameInviteData layout");
+	static_assert(sizeof(OnlineEventGameInviteData) == 0x30, "OnlineEventGameInviteData layout");
+}
+
+class SessionManager;
+
+struct CNetworkStation
+{
+	char _unknown[0xA0];
+	int m_stationID;	// -1 until the game session is ready
+};
+
+struct PartyManager
+{
+	enum EPrivacyType : int
+	{
+		EPrivacyType_Closed = 0,
+		EPrivacyType_InviteOnly = 1,
+		EPrivacyType_LeaderFriends = 2,
+		EPrivacyType_PartyFriends = 3,
+		EPrivacyType_Open = 4,
+	};
+
+	char _unknown[0x47C];
+	Hermes::PartyService* m_partyService;
+	char _unknown2[0x20];
+	EPrivacyType m_privacyType;
+};
+static_assert(offsetof(PartyManager, m_privacyType) == 0x4A0, "PartyManager layout");
+
+// keeps the status that friends see on Xbox: menu, mission, multiplayer mode...
+struct PresenceService
+{
+	void* _vtable;
+	int m_phraseID;		// -1 when there is no status
+	char _unknown[0x10];
+	char m_text[0xFC];	// UTF-8, in the language of the game
+};
+static_assert(offsetof(PresenceService, m_text) == 0x18, "PresenceService layout");
+
+struct GameSingletons
+{
+	char _unknown[0x5C0];
+	PresenceService* m_presenceService;
+	char _unknown2[8];
+	PartyManager* m_partyManager;
+	char _unknown3[0x60];
+	SessionManager* m_sessionManager;
+};
+static_assert(offsetof(GameSingletons, m_sessionManager) == 0x630, "GameSingletons layout");
+
 namespace AlcatrazUplayR2
 {
 	static constexpr uintptr_t kOnlineConfigServiceHostPRODAddress = 0x016DD358;
-	static constexpr uintptr_t kHermesLogCallbackAddr = 0x016DB558;
 	static constexpr uintptr_t kMutexNoOpAddr = 0x016DB582;
+	static constexpr uintptr_t kGameSingletonsAddr = 0x00FE7228;
+	static constexpr uintptr_t kLocalStationAddr = 0x011904E4;
 
-	static Hermes::LogCallback& hermesLogCallbackVar = *reinterpret_cast<Hermes::LogCallback*>(kHermesLogCallbackAddr);
-	static Hermes::LogCallback origOrDNGHookLogCallback = nullptr;
 	static char** s_OnlineConfigServiceHostPROD = reinterpret_cast<char**>(kOnlineConfigServiceHostPRODAddress);
 
 	// Game functions. The second argument of __fastcall is a dummy (EDX) to match __thiscall.
@@ -148,6 +207,9 @@ namespace AlcatrazUplayR2
 	using FindProbe_t = Quazal::URLProbe*(__fastcall*)(Quazal::URLProbeList*, void*, const void*);
 	using AddURLToProbe_t = bool(__fastcall*)(Quazal::NATTraversalEngine*, void*, const void*, bool);
 	using AllocStatNode_t = void*(__fastcall*)(StatisticByPlayerList*, void*, const void*);
+	using GetHostURLs_t = void(__fastcall*)(void*, void*, void*);
+	using SessionManagerStep_t = void(__fastcall*)(SessionManager*);
+	using AcceptGameInvite_t = void(__fastcall*)(SessionManager*, void*, const Hermes::OnlineEventGameInviteData*);
 
 	static WndProc_t origWndProc = (WndProc_t)0x008641C0;
 	static IRendererLoadGraphicsIni_t origLoadGraphicsIni = (IRendererLoadGraphicsIni_t)0x00BAA8F0;
@@ -155,54 +217,82 @@ namespace AlcatrazUplayR2
 	static const FindProbe_t findProbe = (FindProbe_t)0x00985BA0;
 	static AddURLToProbe_t origAddURLToProbe = (AddURLToProbe_t)0x0098FA40;
 	static AllocStatNode_t origAllocStatNode = (AllocStatNode_t)0x004C8D20;
+	static GetHostURLs_t origGetHostURLs = (GetHostURLs_t)0x004E0A40;
+	static SessionManagerStep_t origSessionManagerStep = (SessionManagerStep_t)0x004A77A0;
+	static const AcceptGameInvite_t acceptGameInvite = (AcceptGameInvite_t)0x004A6A80;
 
-	void OnlineLogCallback(Hermes::LogChannel channel, const char* msg)
+	// The game was asked from Discord to join a party. Act as if the player accepted an invitation to it.
+	inline void JoinDiscordParty(const char* secret)
 	{
-		if (origOrDNGHookLogCallback) {
-			origOrDNGHookLogCallback(channel, msg);
-		}
+		const GameSingletons* game = *(const GameSingletons**)kGameSingletonsAddr;
+		const Hermes::PartyService* party = game->m_partyManager->m_partyService;
 
-		std::string message;
+		Hermes::OnlineEventGameInviteData invite = { 0 };
+		if (sscanf_s(secret, "join-%u", &invite.m_idGathering) != 1)
+			return;
 
-		// parse for presence
-		if (strstr(msg, "Finished task")) {
-			if (strstr(msg, "TaskRDV_Signin") || strstr(msg, "TaskRDV_LeaveParty")) {
-				message = "In game";
-			} else if (strstr(msg, "TaskRDV_CreateParty") || strstr(msg, "TaskRDV_JoinParty") || strstr(msg, "TaskRDV2_LeaveSession")) {
-				message = "In online lobby";
-			} else if (strstr(msg, "TaskRDV_JoinSessionStatus")) {
-				message = "In online game session";
-			} else if (strstr(msg, "TaskRDV2_ListSessions")) {
-				message = "Searching for online matches";
-			}
-		}
+		if (party->m_isInParty && party->m_idGathering == invite.m_idGathering)
+			return;
 
-		if (message.length())
+		invite.m_type = 38;
+		invite.m_idGathering2 = invite.m_idGathering;
+		acceptGameInvite(game->m_sessionManager, nullptr, &invite);
+	}
+
+	// Runs every frame. Shows the status in Discord, with a button to join the party when friends are allowed to.
+	inline void __fastcall SessionManagerStep_Hooked(SessionManager* self)
+	{
+		static char shownStatus[sizeof(PresenceService::m_text)] = "";
+		static uint shownParty = 0;
+		static uint shownMembers = 0;
+
+		const GameSingletons* game = *(const GameSingletons**)kGameSingletonsAddr;
+		const PresenceService* gamePresence = game->m_presenceService;
+		const PartyManager* partyManager = game->m_partyManager;
+		const Hermes::PartyService* party = partyManager ? partyManager->m_partyService : nullptr;
+		const bool canJoin = party && party->m_isInParty && partyManager->m_privacyType >= PartyManager::EPrivacyType_LeaderFriends;
+
+		const char* status = gamePresence && gamePresence->m_phraseID != -1 && gamePresence->m_text[0] ? gamePresence->m_text : "Started the game";
+		const uint partyId = canJoin ? party->m_idGathering : 0;
+		const uint members = canJoin ? party->m_numMembers : 0;
+
+		if (strcmp(status, shownStatus) != 0 || partyId != shownParty || members != shownMembers)
 		{
+			DiscordRichPresence presence = { 0 };
+			char partyName[32], secret[32];
+
+			if (partyId && members)
+			{
+				sprintf_s(partyName, "party-%u", partyId);
+				sprintf_s(secret, "join-%u", partyId);
+				presence.partyId = partyName;
+				presence.partySize = members;
+				presence.partyMax = 8;
+				presence.joinSecret = secret;
+			}
+
 			auto& profile = Singleton<ProfileData>::Instance().Get();
-			GetDiscordManager()->SetStatus({ 0 }, (const char*)profile.AccountId, message);
+			GetDiscordManager()->SetStatus(presence, (const char*)profile.AccountId, status);
+
+			strcpy_s(shownStatus, status);
+			shownParty = partyId;
+			shownMembers = members;
 		}
+
+		GetDiscordManager()->UpdateDiscordConnection();
+
+		origSessionManagerStep(self);
 	}
 
 	inline void InitDiscordRichPresence()
 	{
 		auto& config = Singleton<AlcatrazConfig>::Instance().Get();
-		auto& profile = Singleton<ProfileData>::Instance().Get();
 
 		CDiscord::CreateInstance();
 		CDiscord* mgr = GetDiscordManager();
 
 		// Enable it, this needs to be set via a config file of some sort. 
-		mgr->SetUseDiscord(config.discordRichPresence);
-		mgr->SetStatus({0}, (const char*)profile.AccountId, "Started the game");
-
-		if (config.discordRichPresence)
-		{
-			// DNGHook-friendly callback
-			Hermes::LogCallback oldCallback = hermesLogCallbackVar;
-			hermesLogCallbackVar = OnlineLogCallback;
-			origOrDNGHookLogCallback = oldCallback;
-		}
+		mgr->SetUseDiscord(config.discordRichPresence, JoinDiscordParty);
 	}
 
 	inline SandboxSelector* __fastcall SandboxSelectorConstructor_Hooked(SandboxSelector* self)
@@ -357,6 +447,21 @@ namespace AlcatrazUplayR2
 		return origAllocStatNode(list, nullptr, stat);
 	}
 
+	// When someone joins the party, the host sends URLs of its game session. While that session is still being
+	// created, the game takes the unfinished local station for the host (both have ID -1) and crashes.
+	// Hide the station, then the game uses its own way for this case.
+	inline void __fastcall GetHostURLs_Hooked(void* self, void*, void* urls)
+	{
+		CNetworkStation*& localStation = *(CNetworkStation**)kLocalStationAddr;
+		CNetworkStation* const station = localStation;
+
+		if (station && station->m_stationID == -1)
+			localStation = nullptr;
+
+		origGetHostURLs(self, nullptr, urls);
+		localStation = station;
+	}
+
 	inline void InitHooks()
 	{
 		auto& config = Singleton<AlcatrazConfig>::Instance().Get();
@@ -385,6 +490,10 @@ namespace AlcatrazUplayR2
 		DetourAttach((void**)&origSandboxSelectorConstructor, SandboxSelectorConstructor_Hooked);
 		DetourAttach((void**)&origAddURLToProbe, AddURLToProbe_Hooked);
 		DetourAttach((void**)&origAllocStatNode, AllocStatNode_Hooked);
+		DetourAttach((void**)&origGetHostURLs, GetHostURLs_Hooked);
+
+		if (config.discordRichPresence)
+			DetourAttach((void**)&origSessionManagerStep, SessionManagerStep_Hooked);
 
 		// also reports a failure of any DetourAttach above
 		if (DetourTransactionCommit() != NO_ERROR)
