@@ -170,7 +170,8 @@ inline void mg::orbitclient::OrbitClient::GetLoginDetails(unsigned int requestId
 
 	std::wstring passwordWstr = stringToWstring(profile.Password);
 
-	callBack(loginDetailsListenerCallBack, requestId, profile.AccountId, passwordWstr.c_str(), profile.GameKey);
+	callBack(loginDetailsListenerCallBack, requestId, profile.AccountId, passwordWstr.c_str(),
+		profile.GameKey.isEmpty() ? AlcatrazUplayR2::LOADER_KEY : (const char*)profile.GameKey);
 	
 }
 

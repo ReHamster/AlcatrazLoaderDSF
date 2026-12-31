@@ -90,6 +90,17 @@ public:
 	// others aren't yet needed...
 };
 
+// fuz::fixed_list<StatisticByPlayer, 47>
+struct StatisticByPlayerList
+{
+	char* m_NextFreeNode;
+	uint m_NumNodesFreed;
+	uint m_Size;
+	char m_Nodes[47][56];
+	void* m_End[2];
+};
+static_assert(offsetof(StatisticByPlayerList, m_End) == 0xA54, "StatisticByPlayerList layout");
+
 namespace AlcatrazUplayR2
 {
 	static constexpr uintptr_t kOnlineConfigServiceHostPRODAddress = 0x016DD358;
@@ -104,10 +115,12 @@ namespace AlcatrazUplayR2
 	using WndProc_t = LRESULT(__stdcall*)(HWND, UINT, WPARAM, LPARAM);
 	using IRendererLoadGraphicsIni_t = bool(__fastcall*)(IRenderer*);
 	using SandboxSelectorConstructor_t = SandboxSelector*(__fastcall*)(SandboxSelector*);
+	using AllocStatNode_t = void*(__fastcall*)(StatisticByPlayerList*, void*, const void*);
 
 	static WndProc_t origWndProc = (WndProc_t)0x008641C0;
 	static IRendererLoadGraphicsIni_t origLoadGraphicsIni = (IRendererLoadGraphicsIni_t)0x00BAA8F0;
 	static SandboxSelectorConstructor_t origSandboxSelectorConstructor = (SandboxSelectorConstructor_t)0x004CF530;
+	static AllocStatNode_t origAllocStatNode = (AllocStatNode_t)0x004C8D20;
 
 	void OnlineLogCallback(Hermes::LogChannel channel, const char* msg)
 	{
@@ -274,6 +287,18 @@ namespace AlcatrazUplayR2
 		return result;
 	}
 
+	// Received player stats go to a list which has room for 47 values and is not checked for overflow.
+	// The friends list reads 3 values per friend, so it breaks at 16 friends. Continue in a bigger storage.
+	inline void* __fastcall AllocStatNode_Hooked(StatisticByPlayerList* list, void*, const void* stat)
+	{
+		static char moreNodes[101 * 30][sizeof(list->m_Nodes[0])];	// max players * max values per player
+
+		if (list->m_NextFreeNode == (char*)list->m_End)
+			list->m_NextFreeNode = moreNodes[0];
+
+		return origAllocStatNode(list, nullptr, stat);
+	}
+
 	inline void InitHooks()
 	{
 		auto& config = Singleton<AlcatrazConfig>::Instance().Get();
@@ -300,6 +325,7 @@ namespace AlcatrazUplayR2
 			DetourAttach((void**)&origLoadGraphicsIni, IRendererLoadGraphicsIni_Hooked);
 
 		DetourAttach((void**)&origSandboxSelectorConstructor, SandboxSelectorConstructor_Hooked);
+		DetourAttach((void**)&origAllocStatNode, AllocStatNode_Hooked);
 
 		// also reports a failure of any DetourAttach above
 		if (DetourTransactionCommit() != NO_ERROR)
