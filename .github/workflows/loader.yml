@@ -1,60 +1,51 @@
 name: Build Alcatraz Loader
 
+# Push a tag to publish a release: git tag alpha-2.0 && git push origin alpha-2.0
 on:
   push:
-    paths:
-      - '**.c'
-      - '**.cpp'
-      - '**.cxx'
-      - '**.h'
-      - '**.hpp'
-      - '**.hxx'
-      - '**.yml'
-      - '**/premake*.lua'
     branches: [ "master" ]
+    tags: [ "*" ]
   pull_request:
     branches: [ "master" ]
-    paths:
-      - '**.c'
-      - '**.cpp'
-      - '**.cxx'
-      - '**.h'
-      - '**.hpp'
-      - '**.hxx'
-      - '**.yml'
-      - '**/premake*.lua'
-      
-env:
-  SOLUTION_FILE_PATH: project_vs2019_windows/AlcatrazUPlay.sln
-  BUILD_CONFIGURATION: Release
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
-    runs-on: windows-2019
+    runs-on: windows-2022
+    env:
+      GH_TOKEN: ${{ github.token }}
 
     steps:
-    - uses: actions/checkout@v3
-
-    - uses: abel0b/setup-premake@v2.2
+    - uses: actions/checkout@v7
       with:
-        version: "5.0.0-beta2"
-        
-    - name: Generate Solution
-      working-directory: ${{env.GITHUB_WORKSPACE}}
-      run: premake5 vs2019
+        fetch-depth: 0    # release notes need the history
 
-    - name: Add MSBuild to PATH
-      uses: microsoft/setup-msbuild@v1.0.2
+    - uses: microsoft/setup-msbuild@v3
 
     - name: Build
-      working-directory: ${{env.GITHUB_WORKSPACE}}
-      run: msbuild /m /p:Configuration=${{env.BUILD_CONFIGURATION}} ${{env.SOLUTION_FILE_PATH}}
-      
-    - name: Upload a Build Artifact
-      uses: actions/upload-artifact@v3.1.2
+      run: |
+        gh release download v5.0.0-beta2 -R premake/premake-core -p "*-windows.zip"
+        Expand-Archive premake-5.0.0-beta2-windows.zip .
+        ./premake5 vs2022
+        msbuild /m /p:Configuration=Release project_vs2022_windows/AlcatrazUPlay.sln
+
+    - name: Pack
+      run: |
+        Copy-Item bin/Release/ubiorbitapi_r2_loader.dll, bin/Release/DFEngine.dll dist -ErrorAction Stop
+        Compress-Archive dist/* AlcatrazLoader.zip
+
+    - uses: actions/upload-artifact@v7
       with:
         name: AlcatrazLoader
-        path: bin/Release/*.dll
+        path: dist
+
+    # commit messages since the previous tag become the release notes
+    - name: Release
+      if: github.ref_type == 'tag'
+      shell: bash
+      run: |
+        last=$(git describe --tags --abbrev=0 "$GITHUB_REF_NAME^" 2>/dev/null) || true
+        git log --no-merges --format=%B ${last:+$last..}HEAD | grep -vE "^(Co-Authored-By:.*)?$" > notes.md
+        gh release create "$GITHUB_REF_NAME" AlcatrazLoader.zip --title "Alcatraz Loader $GITHUB_REF_NAME" --notes-file notes.md
