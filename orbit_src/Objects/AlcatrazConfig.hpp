@@ -10,6 +10,7 @@ namespace AlcatrazUplayR2
 		bool borderlessWindow = true;
 		bool discordRichPresence = true;
 		bool exceptionHandler = true;
+		bool voiceChat = false;
 	};
 
 } // namespace AlcatrazUplayR2

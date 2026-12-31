@@ -81,6 +81,7 @@ namespace AlcatrazUplayR2
 		const auto& borderlessWindowVariant = configVariant.find("BorderlessWindow");
 		const auto& discordRichPresenceVariant = configVariant.find("DiscordRichPresence");
 		const auto& exceptionHandlerVariant = configVariant.find("ExceptionHandler");
+		const auto& voiceChatVariant = configVariant.find("VoiceChat");
 
 		if (!borderlessWindowVariant->isNull()) {
 			config.borderlessWindow = borderlessWindowVariant->toBool();
@@ -90,6 +91,9 @@ namespace AlcatrazUplayR2
 		}
 		if (!exceptionHandlerVariant->isNull()) {
 			config.exceptionHandler = exceptionHandlerVariant->toBool();
+		}
+		if (!voiceChatVariant->isNull()) {
+			config.voiceChat = voiceChatVariant->toBool();
 		}
 
 		Singleton<AlcatrazConfig>::Instance().Set(config);

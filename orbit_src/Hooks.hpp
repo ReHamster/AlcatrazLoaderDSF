@@ -8,6 +8,7 @@
 #include "ExceptionHandler.hpp"
 #include "PortMapping.hpp"
 #include "GameMods.hpp"
+#include "VoiceChat.hpp"
 
 #include <detours.h>
 
@@ -656,6 +657,8 @@ namespace AlcatrazUplayR2
 		DetourAttach((void**)&origLuaLoadFile, LuaLoadFile_Hooked);
 		DetourAttach((void**)&origComputeSessionParams, ComputeSessionParams_Hooked);
 		DetourAttach((void**)&origAddStatisticsBoard, AddStatisticsBoard_Hooked);
+
+		VoiceChat::AttachHooks(config.voiceChat);
 
 		if (config.discordRichPresence)
 			DetourAttach((void**)&origSessionManagerStep, SessionManagerStep_Hooked);
