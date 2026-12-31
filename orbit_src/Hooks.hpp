@@ -179,9 +179,26 @@ struct PresenceService
 };
 static_assert(offsetof(PresenceService, m_text) == 0x18, "PresenceService layout");
 
+// best results of the challenges are a part of the player's save file
+struct ProfileSettings
+{
+	char _unknown[0x3120];
+	uint m_challengeNeedsUpload[16];	// a bit for each of the results
+	struct
+	{
+		int m_statID;	// -1 when not used
+		float m_value;
+	} m_challengeResults[500];
+	char _unknown2[0x5AEE];
+	bool m_isLoaded;
+};
+static_assert(offsetof(ProfileSettings, m_isLoaded) == 0x9BEE, "ProfileSettings layout");
+
 struct GameSingletons
 {
-	char _unknown[0x5C0];
+	char _unknown[0x36C];
+	ProfileSettings* m_profileSettings;
+	char _unknown4[0x250];
 	PresenceService* m_presenceService;
 	char _unknown2[8];
 	PartyManager* m_partyManager;
@@ -209,6 +226,8 @@ namespace AlcatrazUplayR2
 	using AllocStatNode_t = void*(__fastcall*)(StatisticByPlayerList*, void*, const void*);
 	using GetHostURLs_t = void(__fastcall*)(void*, void*, void*);
 	using SessionManagerStep_t = void(__fastcall*)(SessionManager*);
+	using NetworkMemoryManagerConstructor_t = void*(__fastcall*)(void*);
+	using StatisticsSynchronizerStep_t = void(__fastcall*)(void*);
 	using AcceptGameInvite_t = void(__fastcall*)(SessionManager*, void*, const Hermes::OnlineEventGameInviteData*);
 
 	static WndProc_t origWndProc = (WndProc_t)0x008641C0;
@@ -219,6 +238,8 @@ namespace AlcatrazUplayR2
 	static AllocStatNode_t origAllocStatNode = (AllocStatNode_t)0x004C8D20;
 	static GetHostURLs_t origGetHostURLs = (GetHostURLs_t)0x004E0A40;
 	static SessionManagerStep_t origSessionManagerStep = (SessionManagerStep_t)0x004A77A0;
+	static NetworkMemoryManagerConstructor_t origNetworkMemoryManagerConstructor = (NetworkMemoryManagerConstructor_t)0x004A3B60;
+	static StatisticsSynchronizerStep_t origStatisticsSynchronizerStep = (StatisticsSynchronizerStep_t)0x004D1AB0;
 	static const AcceptGameInvite_t acceptGameInvite = (AcceptGameInvite_t)0x004A6A80;
 
 	// The game was asked from Discord to join a party. Act as if the player accepted an invitation to it.
@@ -462,6 +483,47 @@ namespace AlcatrazUplayR2
 		localStation = station;
 	}
 
+	// The game gives its online services 650 KB of memory and crashes when it runs out: 17 friends leave 74 KB.
+	// Let all network code use the regular heap instead of these console-sized pools.
+	inline void* __fastcall NetworkMemoryManagerConstructor_Hooked(void* self)
+	{
+		origNetworkMemoryManagerConstructor(self);
+
+		// free, realloc, alloc
+		void** const hermesScratch = (void**)0x016DD210;
+		void** const hermes = (void**)0x016DD21C;
+		hermes[0] = hermesScratch[0] = &free;
+		hermes[1] = hermesScratch[1] = &realloc;	// game passes a name after the size, cdecl lets us ignore it
+		hermes[2] = hermesScratch[2] = &malloc;
+
+		void** const quazal = (void**)0x016DB584;
+		quazal[0] = &malloc;
+		quazal[1] = &free;
+
+		return self;
+	}
+
+	// The game sends a challenge result only once, when the player sets a new record. The server used to keep the
+	// worst ones, so mark all saved records as not sent. The game sends them after login, the server keeps the best.
+	inline void __fastcall StatisticsSynchronizerStep_Hooked(void* self)
+	{
+		static bool marked = false;
+		ProfileSettings* profile = (*(const GameSingletons**)kGameSingletonsAddr)->m_profileSettings;
+
+		if (!marked && profile && profile->m_isLoaded)
+		{
+			for (int i = 0; i < _countof(profile->m_challengeResults); i++)
+			{
+				if (profile->m_challengeResults[i].m_statID != -1)
+					profile->m_challengeNeedsUpload[i / 32] |= 1u << (i % 32);
+			}
+
+			marked = true;
+		}
+
+		origStatisticsSynchronizerStep(self);
+	}
+
 	inline void InitHooks()
 	{
 		auto& config = Singleton<AlcatrazConfig>::Instance().Get();
@@ -491,6 +553,8 @@ namespace AlcatrazUplayR2
 		DetourAttach((void**)&origAddURLToProbe, AddURLToProbe_Hooked);
 		DetourAttach((void**)&origAllocStatNode, AllocStatNode_Hooked);
 		DetourAttach((void**)&origGetHostURLs, GetHostURLs_Hooked);
+		DetourAttach((void**)&origNetworkMemoryManagerConstructor, NetworkMemoryManagerConstructor_Hooked);
+		DetourAttach((void**)&origStatisticsSynchronizerStep, StatisticsSynchronizerStep_Hooked);
 
 		if (config.discordRichPresence)
 			DetourAttach((void**)&origSessionManagerStep, SessionManagerStep_Hooked);
