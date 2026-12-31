@@ -7,6 +7,7 @@
 #include "ProfileManager.hpp"
 #include "ExceptionHandler.hpp"
 #include "PortMapping.hpp"
+#include "GameMods.hpp"
 
 #include <detours.h>
 
@@ -144,7 +145,11 @@ namespace Hermes {
 	static_assert(sizeof(OnlineEventGameInviteData) == 0x30, "OnlineEventGameInviteData layout");
 }
 
-class SessionManager;
+struct SessionManager
+{
+	char _unknown[0x5C];
+	int m_gameVersion;
+};
 
 struct CNetworkStation
 {
@@ -195,6 +200,14 @@ struct ProfileSettings
 };
 static_assert(offsetof(ProfileSettings, m_isLoaded) == 0x9BEE, "ProfileSettings layout");
 
+struct CScriptLoadHelper
+{
+	char _unknown[0xAC78];
+	void* m_pFileData;
+	void* m_pMallocFileData;
+	unsigned int m_uFileDataSize;
+};
+
 struct GameSingletons
 {
 	char _unknown[0x36C];
@@ -234,6 +247,11 @@ namespace AlcatrazUplayR2
 	using StatisticsSynchronizerStep_t = void(__fastcall*)(void*);
 	using AcceptGameInvite_t = void(__fastcall*)(SessionManager*, void*, const Hermes::OnlineEventGameInviteData*);
 
+	using ProcessScriptData_t = bool(__fastcall*)(CScriptLoadHelper*);
+	using LuaLoadFile_t = int(__cdecl*)(void*, const char*);
+	using ComputeSessionParams_t = void(__fastcall*)(void*, void*, void*, int, int);
+	using AddStatisticsBoard_t = void(__cdecl*)(void*, int*);
+
 	static WndProc_t origWndProc = (WndProc_t)0x008641C0;
 	static IRendererLoadGraphicsIni_t origLoadGraphicsIni = (IRendererLoadGraphicsIni_t)0x00BAA8F0;
 	static SandboxSelectorConstructor_t origSandboxSelectorConstructor = (SandboxSelectorConstructor_t)0x004CF530;
@@ -247,6 +265,10 @@ namespace AlcatrazUplayR2
 	static HermesMemcpy_t origHermesMemcpy = (HermesMemcpy_t)0x009AE5D0;
 	static NetworkMemoryManagerConstructor_t origNetworkMemoryManagerConstructor = (NetworkMemoryManagerConstructor_t)0x004A3B60;
 	static StatisticsSynchronizerStep_t origStatisticsSynchronizerStep = (StatisticsSynchronizerStep_t)0x004D1AB0;
+	static ProcessScriptData_t origProcessScriptData = (ProcessScriptData_t)0x0065A2C0;
+	static LuaLoadFile_t origLuaLoadFile = (LuaLoadFile_t)0x00607800;
+	static ComputeSessionParams_t origComputeSessionParams = (ComputeSessionParams_t)0x004B89D0;
+	static AddStatisticsBoard_t origAddStatisticsBoard = (AddStatisticsBoard_t)0x00A470A0;
 	static const AcceptGameInvite_t acceptGameInvite = (AcceptGameInvite_t)0x004A6A80;
 
 	// The game was asked from Discord to join a party. Act as if the player accepted an invitation to it.
@@ -270,7 +292,7 @@ namespace AlcatrazUplayR2
 	// Runs every frame. Shows the status in Discord, with a button to join the party when friends are allowed to.
 	inline void __fastcall SessionManagerStep_Hooked(SessionManager* self)
 	{
-		static char shownStatus[sizeof(PresenceService::m_text)] = "";
+		static char shownStatus[sizeof(PresenceService::m_text) + 16] = "";
 		static uint shownParty = 0;
 		static uint shownMembers = 0;
 
@@ -280,7 +302,9 @@ namespace AlcatrazUplayR2
 		const Hermes::PartyService* party = partyManager ? partyManager->m_partyService : nullptr;
 		const bool canJoin = party && party->m_isInParty && partyManager->m_privacyType >= PartyManager::EPrivacyType_LeaderFriends;
 
-		const char* status = gamePresence && gamePresence->m_phraseID != -1 && gamePresence->m_text[0] ? gamePresence->m_text : "Started the game";
+		char status[sizeof(shownStatus)];
+		sprintf_s(status, "%s%s", gamePresence && gamePresence->m_phraseID != -1 && gamePresence->m_text[0] ? gamePresence->m_text : "Started the game",
+			GameMods::s_isModified ? " (modded)" : "");
 		const uint partyId = canJoin ? party->m_idGathering : 0;
 		const uint members = canJoin ? party->m_numMembers : 0;
 
@@ -555,6 +579,44 @@ namespace AlcatrazUplayR2
 		origStatisticsSynchronizerStep(self);
 	}
 
+	inline bool __fastcall ProcessScriptData_Hooked(CScriptLoadHelper* self)
+	{
+		GameMods::CheckScriptPackage(self->m_pFileData, self->m_uFileDataSize);
+		return origProcessScriptData(self);
+	}
+
+	inline int __cdecl LuaLoadFile_Hooked(void* lua, const char* fileName)
+	{
+		const int error = origLuaLoadFile(lua, fileName);
+
+		// the game also tries some files that do not exist
+		if (!error && fileName)
+			GameMods::CheckScriptFile(fileName);
+		return error;
+	}
+
+	// Search and creation of a match. The game sends its version there
+	inline void __fastcall ComputeSessionParams_Hooked(void* self, void* edx, void* params, int matchType, int action)
+	{
+		int& version = (*(const GameSingletons**)kGameSingletonsAddr)->m_sessionManager->m_gameVersion;
+		const int originalVersion = version;
+
+		if (GameMods::s_isModified)
+			version |= GameMods::kModifiedFlag;
+
+		origComputeSessionParams(self, edx, params, matchType, action);
+		version = originalVersion;
+	}
+
+	// Puts results of one statistics board into a message to the server. The board number goes after the vtable
+	inline void __cdecl AddStatisticsBoard_Hooked(void* message, int* board)
+	{
+		if (GameMods::s_isModified)
+			board[1] |= GameMods::kModifiedFlag;
+
+		origAddStatisticsBoard(message, board);
+	}
+
 	inline void InitHooks()
 	{
 		auto& config = Singleton<AlcatrazConfig>::Instance().Get();
@@ -589,6 +651,11 @@ namespace AlcatrazUplayR2
 		DetourAttach((void**)&origHermesMemcpy, HermesMemcpy_Hooked);
 		DetourAttach((void**)&origNetworkMemoryManagerConstructor, NetworkMemoryManagerConstructor_Hooked);
 		DetourAttach((void**)&origStatisticsSynchronizerStep, StatisticsSynchronizerStep_Hooked);
+
+		DetourAttach((void**)&origProcessScriptData, ProcessScriptData_Hooked);
+		DetourAttach((void**)&origLuaLoadFile, LuaLoadFile_Hooked);
+		DetourAttach((void**)&origComputeSessionParams, ComputeSessionParams_Hooked);
+		DetourAttach((void**)&origAddStatisticsBoard, AddStatisticsBoard_Hooked);
 
 		if (config.discordRichPresence)
 			DetourAttach((void**)&origSessionManagerStep, SessionManagerStep_Hooked);
