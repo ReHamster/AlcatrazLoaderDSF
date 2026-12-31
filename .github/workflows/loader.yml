@@ -48,4 +48,5 @@ jobs:
       run: |
         last=$(git describe --tags --abbrev=0 "$GITHUB_REF_NAME^" 2>/dev/null) || true
         git log --no-merges --format=%B ${last:+$last..}HEAD | grep -vE "^(Co-Authored-By:.*)?$" > notes.md
+        gh release delete "$GITHUB_REF_NAME" --yes || true    # the tag was moved, replace its release
         gh release create "$GITHUB_REF_NAME" AlcatrazLoader.zip --title "Alcatraz Loader $GITHUB_REF_NAME" --notes-file notes.md

@@ -6,6 +6,7 @@
 
 #include "ProfileManager.hpp"
 #include "ExceptionHandler.hpp"
+#include "PortMapping.hpp"
 
 #include <detours.h>
 
@@ -226,6 +227,9 @@ namespace AlcatrazUplayR2
 	using AllocStatNode_t = void*(__fastcall*)(StatisticByPlayerList*, void*, const void*);
 	using GetHostURLs_t = void(__fastcall*)(void*, void*, void*);
 	using SessionManagerStep_t = void(__fastcall*)(SessionManager*);
+	using ExitProcess_t = void(__stdcall*)(UINT);
+	using BindSocket_t = bool(__fastcall*)(void*, void*, unsigned short, unsigned short*, unsigned int);
+	using HermesMemcpy_t = void(__cdecl*)(void*, unsigned int, const void*, unsigned int);
 	using NetworkMemoryManagerConstructor_t = void*(__fastcall*)(void*);
 	using StatisticsSynchronizerStep_t = void(__fastcall*)(void*);
 	using AcceptGameInvite_t = void(__fastcall*)(SessionManager*, void*, const Hermes::OnlineEventGameInviteData*);
@@ -238,6 +242,9 @@ namespace AlcatrazUplayR2
 	static AllocStatNode_t origAllocStatNode = (AllocStatNode_t)0x004C8D20;
 	static GetHostURLs_t origGetHostURLs = (GetHostURLs_t)0x004E0A40;
 	static SessionManagerStep_t origSessionManagerStep = (SessionManagerStep_t)0x004A77A0;
+	static ExitProcess_t origExitProcess = ExitProcess;
+	static BindSocket_t origBindSocket = (BindSocket_t)0x00980C90;
+	static HermesMemcpy_t origHermesMemcpy = (HermesMemcpy_t)0x009AE5D0;
 	static NetworkMemoryManagerConstructor_t origNetworkMemoryManagerConstructor = (NetworkMemoryManagerConstructor_t)0x004A3B60;
 	static StatisticsSynchronizerStep_t origStatisticsSynchronizerStep = (StatisticsSynchronizerStep_t)0x004D1AB0;
 	static const AcceptGameInvite_t acceptGameInvite = (AcceptGameInvite_t)0x004A6A80;
@@ -483,6 +490,30 @@ namespace AlcatrazUplayR2
 		localStation = station;
 	}
 
+	// The game takes port 3074 or another one if it is busy
+	inline bool __fastcall BindSocket_Hooked(void* self, void*, unsigned short port, unsigned short* boundPort, unsigned int transportType)
+	{
+		const bool result = origBindSocket(self, nullptr, port, boundPort, transportType);
+
+		if (result)
+			PortMapping::Open(*boundPort);
+
+		return result;
+	}
+
+	inline void __stdcall ExitProcess_Hooked(UINT exitCode)
+	{
+		PortMapping::Close();
+		origExitProcess(exitCode);
+	}
+
+	// Text from the network goes to small fixed buffers, and the game closes without a crash dump if it does not fit.
+	// Addresses of a match host with VPN or virtual machine adapters are longer than 255 characters. Cut the text.
+	inline void __cdecl HermesMemcpy_Hooked(void* dst, unsigned int dstSize, const void* src, unsigned int count)
+	{
+		origHermesMemcpy(dst, dstSize, src, count > dstSize ? dstSize - 1 : count);
+	}
+
 	// The game gives its online services 650 KB of memory and crashes when it runs out: 17 friends leave 74 KB.
 	// Let all network code use the regular heap instead of these console-sized pools.
 	inline void* __fastcall NetworkMemoryManagerConstructor_Hooked(void* self)
@@ -553,6 +584,9 @@ namespace AlcatrazUplayR2
 		DetourAttach((void**)&origAddURLToProbe, AddURLToProbe_Hooked);
 		DetourAttach((void**)&origAllocStatNode, AllocStatNode_Hooked);
 		DetourAttach((void**)&origGetHostURLs, GetHostURLs_Hooked);
+		DetourAttach((void**)&origExitProcess, ExitProcess_Hooked);
+		DetourAttach((void**)&origBindSocket, BindSocket_Hooked);
+		DetourAttach((void**)&origHermesMemcpy, HermesMemcpy_Hooked);
 		DetourAttach((void**)&origNetworkMemoryManagerConstructor, NetworkMemoryManagerConstructor_Hooked);
 		DetourAttach((void**)&origStatisticsSynchronizerStep, StatisticsSynchronizerStep_Hooked);
 
